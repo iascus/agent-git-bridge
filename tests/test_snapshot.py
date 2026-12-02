@@ -404,7 +404,7 @@ def test_mixed_text_and_several_binary_changes_in_one_overlay(proj: GitEnv, tmp_
     ]
 
 
-def test_artifact_root_does_not_pull_in_a_symlink_or_oversized_file(proj: GitEnv, tmp_path):
+def test_artifact_root_rejects_incomplete_export(proj: GitEnv, tmp_path):
     base = proj.commit_to(
         INTEGRATION, {MANIFEST_PATH: manifest_md(*BASE_LISTED, roots=("assets/gfx/",)), "assets/gfx/ok.png": png()}
     )
@@ -424,10 +424,11 @@ def test_artifact_root_does_not_pull_in_a_symlink_or_oversized_file(proj: GitEnv
     proj.set_branch(BRANCH, proj.head(INTEGRATION))
     export = proj.repo_config.export.model_copy(update={"max_file_bytes": 1024})
     proj.with_repo_config(export=export)
-    gen = generate(proj)
-    assert gen.manifest["not_exported"]["assets/gfx/link.png"] == "symlink"
-    assert gen.manifest["not_exported"]["assets/gfx/huge.png"] == "too_large"
-    assert "assets/gfx/ok.png" in gen.manifest["files"]
+    with pytest.raises(SnapshotError, match="required artifact.*too_large"):
+        generate(proj)
+    proj.commit_to(INTEGRATION, {"assets/gfx/huge.png": None})
+    with pytest.raises(SnapshotError, match="required artifact.*symlink"):
+        generate(proj)
 
 
 def test_malformed_artifact_roots_in_manifest_fails(proj: GitEnv):

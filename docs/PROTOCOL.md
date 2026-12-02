@@ -149,9 +149,9 @@ repository-relative, and is rejected (export fails closed) if it is absolute,
 contains `..`, or otherwise fails the same traversal check applied to every
 listed source path. A root matching no tracked files (or the block being
 absent) is not an error. Files under a root are still subject to
-`max_file_bytes` / `max_total_bytes` and are excluded (as `symlink` or
-`too_large`, reported in `not_exported`) under the same rules as listed
-source files — **except** the `binary` exclusion, which never applies to
+`max_file_bytes` / `max_total_bytes`. A symlink, unsupported path, oversized
+artifact or excessive total fails the branch's export rather than producing
+an incomplete workspace. The `binary` exclusion never applies to
 artifact-root files. A path also listed in `PROJECT_SOURCE_FILES` that falls
 under a root is treated as an artifact (included whether text or binary).
 
@@ -162,8 +162,10 @@ Declaring at least one artifact root (in either branch's manifest) raises
 |---|---|
 | `artifact_roots` | M's own declared roots (sorted), top level. |
 | `files[path].origin` | `"source"` or `"artifact_root"`, present on every entry. |
+| `files[path].sha256` | SHA-256 of the exact integration-file bytes. |
 | `working_diff.working_artifact_roots` | D's own declared roots (sorted). |
 | `working_diff.working_artifact_files` | Paths of `working_diff.working_files` that are artifacts. |
+| `working_diff.working_sha256` | Path → SHA-256 for every reconstructed working file. |
 
 A format-2 project (no manifest ever declares a root) is byte-for-byte
 unaffected by any of this: the diff command's `--binary` flag is already a
@@ -531,6 +533,12 @@ with zipfile.ZipFile(f"{snapshot['project_key']}-push.zip", "w", zipfile.ZIP_DEF
   response field `git_push` replaces `git_publish`; `expected_base_sha` is
   the `working_commit`.
 
+After a Push, `snapshot_generation_id` identifies the generation for the
+branch actually pushed. A successful default-branch export cannot mask a
+failed additional-branch export: `snapshot_refresh` is `failed` with the
+selected branch's error even though `git_push` remains `success`. Refresh
+that branch successfully before adopting a new exported baseline.
+
 ## Migrating to format 3 (project artifact roots)
 
 Nothing to do for a project that never adds a `PROJECT_ARTIFACT_ROOTS` block:
@@ -545,6 +553,51 @@ present in format 2 keep working unmodified, since nothing already present is
 removed or repurposed; a reader that wants byte-identical binary files needs
 to treat the overlay's binary hunks the same way it already treats text
 hunks (plain `git apply`, no new flag).
+
+For a lightweight default branch and a GFX branch, declare
+`project_artifact_roots: []` on `main` and `design-docs`, and
+`project_artifact_roots: [assets/gfx/]` on `gfx-assets`. Each commit's own
+manifest controls its selection: the integration ZIP remains source-only,
+and the GFX overlay adds the selected graphics, including graphics inherited
+from `main`. They occur once in that pair, in the overlay. If the root later
+reaches `main`, inherited graphics move into the integration ZIP and the
+overlay carries only differences. No server-side root override or additional
+transport artifact is needed. A refresh cannot enable an empty declaration.
+
+Format-3 generations now include `files[path].sha256` for every integration
+file and `working_diff.working_sha256` for every reconstructed working file,
+in addition to existing Git blob hashes and the overlay SHA-256. The exporter
+invalidates older format-3 fingerprints so an unchanged tree receives these
+inventories on its next refresh. An unsupported, oversized or symlink artifact
+under a declared root fails that branch's export; it cannot produce a fresh
+but incomplete artifact workspace. Existing source exclusions and format-2
+metadata remain compatible.
+
+An offline reader can validate the pair and obtain the exact selected working
+files using the bridge's shared verifier (no remote access or credentials):
+
+```python
+from pathlib import Path
+from git_bridge.workspace import reconstruct_workspace
+
+metadata, files = reconstruct_workspace(
+    Path("cyberpunk-tactics-gfx-assets-snapshot.zip").read_bytes(),
+    Path("cyberpunk-tactics-gfx-assets-working.diff").read_bytes(),
+    repository="iascus/cyberpunk-tactics",
+    working_branch="gfx-assets",
+)
+# files maps repository-relative paths to verified bytes.
+```
+
+The verifier checks the branch, repository, generation marker, commit links,
+overlay size/SHA-256, integration inventory and reconstructed working inventory.
+It also verifies per-file SHA-256 when present, accepting older generations
+using their Git hashes. An internally coherent old generation is not proof of
+remote freshness: Push still checks `expected_base_sha` against the selected
+branch's current remote head. Generate Push patches with
+`git diff --binary --full-index D H`; the existing two-member Push ZIP and
+Publish alias remain unchanged. ZIP compression and Git binary-patch encoding
+are lossless transport encodings; neither decodes or re-encodes PNG/SVG artwork.
 
 **iOS Shortcut: no change required.** Both Shortcuts (`Push Git Patch`,
 `Refresh Git Snapshot`) already forward the ZIP body unmodified and never

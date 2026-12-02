@@ -536,12 +536,24 @@ class Repository:
             return outcome.summarise()
         refreshed = self.refresh(allow_rebase=False)  # a push never rewrites history
         outcome.rebase = self._rebase_of_pushed_branch(refreshed, outcome.branch)
-        if refreshed.ok:
+        if not refreshed.ok:
+            outcome.snapshot_refresh = "failed"
+            outcome.snapshot_error = refreshed.error.message if refreshed.error else "unknown error"
+        elif outcome.branch == self.config.working_branch:
             outcome.snapshot_refresh = "success"
             outcome.snapshot_generation_id = refreshed.generation_id
         else:
-            outcome.snapshot_refresh = "failed"
-            outcome.snapshot_error = refreshed.error.message if refreshed.error else "unknown error"
+            selected = refreshed.additional_branches.get(outcome.branch)
+            if selected is not None and selected.state == "ok" and selected.generation_id:
+                outcome.snapshot_refresh = "success"
+                outcome.snapshot_generation_id = selected.generation_id
+            else:
+                outcome.snapshot_refresh = "failed"
+                outcome.snapshot_error = (
+                    selected.error.message
+                    if selected is not None and selected.error is not None
+                    else f"no fresh export for selected branch {outcome.branch}"
+                )
         self.events.emit(
             "push_snapshot",
             repo=self.key,

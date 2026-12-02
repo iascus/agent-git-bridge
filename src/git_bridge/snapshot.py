@@ -204,6 +204,10 @@ def select_files(git: Git, commit: str, export: ExportConfig) -> Selection:
                 continue
             if _check_candidate(export, entry, selection.not_exported):
                 artifact_candidates.append(entry)
+            else:
+                raise SnapshotError(
+                    f"required artifact {path!r} cannot be exported: {selection.not_exported[path]}"
+                )
 
     total = sum(e.size for e in source_candidates) + sum(e.size for e in artifact_candidates)
     if total > export.max_total_bytes:
@@ -355,6 +359,10 @@ def build_generation(
         "working": [working_branch, working_commit, work_tree, work.not_exported],
         "names": [snapshot_name, diff_name],
     }
+    if has_artifacts:
+        # Invalidate existing format-3 exports when adding SHA-256 inventories,
+        # including generations whose selected trees have not changed.
+        fingerprint_material["artifact_integrity"] = "sha256-v1"
     fingerprint = hashlib.sha256(json.dumps(fingerprint_material, sort_keys=True).encode()).hexdigest()
     generation_id = new_generation_id(integration_commit, working_commit)
 
@@ -392,8 +400,12 @@ def build_generation(
     if has_artifacts:
         for path, info in files.items():
             info["origin"] = "artifact_root" if path in base.artifact_paths else "source"
+            info["sha256"] = hashlib.sha256(base.contents[path]).hexdigest()
         working_diff["working_artifact_roots"] = sorted(work.artifact_roots)
         working_diff["working_artifact_files"] = sorted(work.artifact_paths)
+        working_diff["working_sha256"] = {
+            path: hashlib.sha256(data).hexdigest() for path, data in sorted(work.contents.items())
+        }
 
     manifest: dict[str, Any] = {
         "format_version": format_version,

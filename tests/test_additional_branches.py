@@ -253,12 +253,29 @@ def test_push_to_gfx_then_refresh_updates_both_pairs_and_opens_its_own_pr(env: G
     assert (env.export_root / names(GFX)[0]).exists()
     gfx_manifest, gfx_files, gfx_diff = artifacts(env, GFX)
     assert gfx_manifest["working_commit"] == out.new_sha
+    assert out.snapshot_generation_id == gfx_manifest["generation_id"]
     # The png was just pushed to gfx-assets (D); main (M) has not moved, so
     # it is in the overlay, not in the snapshot ZIP's own files.
     assert "assets/gfx/new.png" in gfx_manifest["working_diff"]["working_files"]
     assert "assets/gfx/new.png" not in gfx_files
     rebuilt = reconstruct(tmp_path, (env.export_root / names(GFX)[0]).read_bytes(), gfx_diff)
     assert rebuilt["assets/gfx/new.png"] == png()
+
+
+def test_gfx_push_reports_selected_export_failure(env: GitEnv):
+    env.set_branch(GFX, env.head(INTEGRATION))
+    inner_factory = env.store_factory
+    env.store_factory = lambda repo, branch=None: FailingForBranch(
+        inner_factory(repo, branch), fail_branch=GFX, this_branch=branch
+    )
+    base, patch = env.make_patch({"assets/gfx/new.png": png()}, binary=True, branch=GFX)
+    out = env.repo.push_and_refresh(env.artifact(patch, base, branch=GFX))
+    assert out.ok and env.head(GFX) == out.new_sha  # remote Push succeeded
+    assert out.snapshot_refresh == "failed"
+    assert out.snapshot_generation_id is None
+    assert "Drive unavailable" in out.snapshot_error
+    assert (env.export_root / names()[0]).exists()  # default export succeeded
+    assert not (env.export_root / names(GFX)[0]).exists()
 
 
 def test_stale_base_on_gfx_branch_is_rejected_without_touching_design_docs(env: GitEnv):
